@@ -11,11 +11,20 @@ from typing import Any
 from nlp_sql.result import SqlQuery
 
 
+def validate_row_limit(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("max_rows must be a positive integer.")
+    return value
+
+
 @dataclass(frozen=True)
 class ExecutionPolicy:
     max_rows: int = 100
     timeout_ms: int = 5_000
     progress_interval: int = 1_000
+
+    def __post_init__(self) -> None:
+        validate_row_limit(self.max_rows)
 
 
 class SQLiteExecutor:
@@ -24,13 +33,9 @@ class SQLiteExecutor:
         self._policy = policy or ExecutionPolicy()
 
     def execute(self, query: SqlQuery, max_rows: int = 100) -> list[dict[str, Any]]:
-        row_limit = min(max_rows, self._policy.max_rows)
-        sql = query.sql
-        if " LIMIT ?" not in sql.upper() and " LIMIT " not in sql.upper():
-            sql = f"{sql} LIMIT ?"
-            parameters = (*query.parameters, row_limit)
-        else:
-            parameters = query.parameters
+        row_limit = min(validate_row_limit(max_rows), self._policy.max_rows)
+        sql = f"SELECT * FROM ({query.sql}) AS bounded_query LIMIT ?"
+        parameters = (*query.parameters, row_limit)
 
         with sqlite3.connect(self._db_path) as connection:
             connection.row_factory = sqlite3.Row

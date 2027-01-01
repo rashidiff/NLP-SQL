@@ -8,13 +8,19 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
-from nlp_sql.engine import NlpSqlEngine
 from nlp_sql.conversation import ConversationContext
+from nlp_sql.engine import NlpSqlEngine
+from nlp_sql.executor import validate_row_limit
 
 
 def handle_api_request(
-    path: str, payload: dict[str, Any], engine: NlpSqlEngine
+    path: str, payload: Any, engine: NlpSqlEngine
 ) -> tuple[int, dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return HTTPStatus.BAD_REQUEST, {
+            "success": False,
+            "error": {"code": "INVALID_REQUEST", "message": "Request body must be an object."},
+        }
     query = payload.get("query")
     if not isinstance(query, str) or not query.strip():
         return HTTPStatus.BAD_REQUEST, {
@@ -29,8 +35,13 @@ def handle_api_request(
         return HTTPStatus.OK, engine.explain(query, conversation=context).to_dict()
     if path == "/execute":
         max_rows = payload.get("max_rows", 100)
-        if not isinstance(max_rows, int):
-            max_rows = 100
+        try:
+            validate_row_limit(max_rows)
+        except ValueError as exc:
+            return HTTPStatus.BAD_REQUEST, {
+                "success": False,
+                "error": {"code": "INVALID_REQUEST", "message": str(exc)},
+            }
         context = ConversationContext.from_history(payload.get("history"))
         return HTTPStatus.OK, engine.execute(
             query, max_rows=max_rows, conversation=context

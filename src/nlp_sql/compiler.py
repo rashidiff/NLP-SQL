@@ -7,12 +7,11 @@ from datetime import date
 from typing import Any
 
 from nlp_sql.query_ast import (
-    CteExpression,
     DateRangePredicate,
     FilterExpression,
+    OrderBy,
     Predicate,
     QueryAST,
-    OrderBy,
     SubqueryExpression,
     WindowExpression,
 )
@@ -105,10 +104,11 @@ class SqlCompiler:
             if isinstance(column, WindowExpression):
                 parts.append(self._compile_window(column))
             else:
-                parts.append(self._identifier(column.name))
+                parts.append(self._expression_column(column.name))
         for aggregation in ast.aggregations:
             distinct = "DISTINCT " if aggregation.distinct else ""
-            expression = f"{aggregation.function}({distinct}{self._identifier(aggregation.column)})"
+            argument = self._expression_column(aggregation.column)
+            expression = f"{aggregation.function}({distinct}{argument})"
             if aggregation.alias:
                 expression += f" AS {self._identifier(aggregation.alias)}"
             parts.append(expression)
@@ -171,21 +171,18 @@ class SqlCompiler:
             )
         if predicate.operator in {"IS NULL", "IS NOT NULL"}:
             return f"{self._identifier(predicate.column)} {predicate.operator}"
-        if predicate.operator == "IN":
+        if predicate.operator in {"IN", "NOT IN"}:
             if isinstance(predicate.value, SubqueryExpression):
                 subquery = self._compile_statement(predicate.value.query, parameters)
-                return f"{self._identifier(predicate.column)} IN ({subquery})"
+                return f"{self._identifier(predicate.column)} {predicate.operator} ({subquery})"
             values = predicate.value if isinstance(predicate.value, (list, tuple)) else ()
             if not values:
-                raise ValueError("IN requires at least one value")
+                raise ValueError(f"{predicate.operator} requires at least one value")
             placeholders = ", ".join(
                 self._placeholder(parameters, offset=index) for index in range(len(values))
             )
             parameters.extend(values)
-            return f"{self._identifier(predicate.column)} IN ({placeholders})"
-        if predicate.operator == "NOT IN" and isinstance(predicate.value, SubqueryExpression):
-            subquery = self._compile_statement(predicate.value.query, parameters)
-            return f"{self._identifier(predicate.column)} NOT IN ({subquery})"
+            return f"{self._identifier(predicate.column)} {predicate.operator} ({placeholders})"
         if predicate.operator == "EXISTS" and isinstance(predicate.value, SubqueryExpression):
             subquery = self._compile_statement(predicate.value.query, parameters)
             return f"EXISTS ({subquery})"
@@ -215,13 +212,17 @@ class SqlCompiler:
         clauses: list[str] = []
         for predicate in ast.having:
             distinct = "DISTINCT " if predicate.left.distinct else ""
-            left = f"{predicate.left.function}({distinct}{self._identifier(predicate.left.column)})"
+            argument = self._expression_column(predicate.left.column)
+            left = f"{predicate.left.function}({distinct}{argument})"
             clauses.append(f"{left} {predicate.operator} {self._placeholder(parameters)}")
             parameters.append(predicate.value)
         return " AND ".join(clauses)
 
     def _placeholder(self, parameters: list[Any], *, offset: int = 0) -> str:
         return self.dialect.placeholder_for(len(parameters) + offset + 1)
+
+    def _expression_column(self, column: str) -> str:
+        return "*" if column == "*" else self._identifier(column)
 
     def _identifier(self, identifier: str) -> str:
         return self.dialect.quote_identifier(identifier)
@@ -234,7 +235,8 @@ class SqlCompiler:
         for order in orders:
             if order.aggregation is not None:
                 distinct = "DISTINCT " if order.aggregation.distinct else ""
-                expression = f"{order.aggregation.function}({distinct}{self._identifier(order.aggregation.column)})"
+                argument = self._expression_column(order.aggregation.column)
+                expression = f"{order.aggregation.function}({distinct}{argument})"
             else:
                 expression = self._identifier(order.column) if order.column else ""
             parts.append(f"{expression} {order.direction.value}")

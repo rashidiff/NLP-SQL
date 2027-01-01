@@ -92,6 +92,10 @@ class ASTValidator:
                 )
             if aggregation.alias is not None and not _valid_identifier(aggregation.alias):
                 return QueryError("INVALID_IDENTIFIER", f"Invalid aggregation alias '{aggregation.alias}'.")
+            if aggregation.column == "*" and (
+                aggregation.function != "COUNT" or aggregation.distinct
+            ):
+                return QueryError("INVALID_AGGREGATION", "Only COUNT(*) accepts a wildcard.")
             if aggregation.column != "*" and not self._has_query_column(ast, aggregation.column):
                 return QueryError(
                     "UNKNOWN_COLUMN",
@@ -116,7 +120,13 @@ class ASTValidator:
                     "UNSUPPORTED_AGGREGATION",
                     f"Unsupported aggregation {having_predicate.left.function}.",
                 )
-            if not self._has_query_column(ast, having_predicate.left.column):
+            if having_predicate.left.column == "*" and (
+                having_predicate.left.function != "COUNT" or having_predicate.left.distinct
+            ):
+                return QueryError("INVALID_AGGREGATION", "Only COUNT(*) accepts a wildcard.")
+            if having_predicate.left.column != "*" and not self._has_query_column(
+                ast, having_predicate.left.column
+            ):
                 return QueryError(
                     "UNKNOWN_COLUMN",
                     f"Column '{having_predicate.left.column}' is not valid for {ast.source}.",
@@ -226,8 +236,6 @@ class ASTValidator:
         column = predicate.column.split(".", 1)[-1]
         table = predicate.column.split(".", 1)[0] if "." in predicate.column else ast.source
         metadata = self._schema.get_column(table, column)
-        if metadata is None:
-            return None
         values: object = predicate.value
         if predicate.operator == "BETWEEN":
             if not isinstance(values, (tuple, list)) or len(values) != 2:
@@ -235,9 +243,13 @@ class ASTValidator:
             values = tuple(values)
         elif predicate.operator in {"IN", "NOT IN"}:
             if not isinstance(values, (tuple, list)) or not values:
-                return QueryError("INVALID_VALUE", "IN requires a non-empty value list.")
+                return QueryError(
+                    "INVALID_VALUE", f"{predicate.operator} requires a non-empty value list."
+                )
         else:
             values = (values,)
+        if metadata is None:
+            return None
         for value in values:
             if metadata.type in {"integer", "decimal"} and (
                 isinstance(value, bool) or not isinstance(value, (int, float))
